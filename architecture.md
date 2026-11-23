@@ -23,7 +23,7 @@ Currently, the export replenishment process relies on deeply manual, fragile, an
 5. **Loss of True Demand Signals**: When requested items are stock-rationed or substituted (e.g., substituting Dixee for Caribbean Delight), downstream ERP shipment history records only what was shipped, permanently masking original customer demand and skewing future forecasts.
 
 #### The Solution Objective
-This document specifies the complete system architecture for the **Export Order Forecasting and Planning Platform**—a robust, multi-company web platform built on **ASP.NET Core (latest LTS)**, **MySQL**, **Azure OpenAI**, **ASP.NET Core MVC**, **Azure Blob Storage**, and **Microsoft Entra ID**. 
+This document specifies the complete system architecture for the **Export Order Forecasting and Planning Platform**—a robust, multi-company web platform built on **.NET Core MVC (version 10)**, **SQL Server / Azure SQL Database**, **Azure OpenAI**, **Azure Blob Storage**, and **Microsoft Entra ID**. 
 
 The platform automates distributor file ingestion, applies deterministic inventory forecasting across a rolling 6-week horizon, maintains strict separation of four discrete order quantities (**Original Request Qty**, **Recommended Qty**, **Agreed Qty**, and **Shipped Qty**), manages collaborative approvals and cutoffs, coordinates container consolidation across operating companies, and orchestrates automated, resilient two-way order creation in Dynamics 365 and Dynamics AX.
 
@@ -51,8 +51,8 @@ flowchart TB
 - RBAC (Coordinator, Manager, Marketing, Admin)"]
     end
 
-    subgraph Web_Tier["Presentation Tier (ASP.NET Core MVC)"]
-        MVC["ASP.NET Core MVC App (.NET 8 LTS)
+    subgraph Web_Tier["Presentation Tier (.NET Core MVC 10)"]
+        MVC["ASP.NET Core MVC App (.NET 10)
 - Razor Views + ViewModels
 - Dynamic Grid Components (HTMX / Alpine.js)
 - Real-time Notifications (SignalR)"]
@@ -96,10 +96,10 @@ flowchart TB
     end
 
     subgraph Storage_Tier["Data and Artifact Storage"]
-        MySQL[("MySQL 8.0 Database (InnoDB)
-- Transactional Store
-- Outbox Table
-- Change Logs and Revisions")]
+        SQLServer[("SQL Server / Azure SQL Database
+- Enterprise Relational Store
+- Transactional Outbox Table
+- Temporal Tables & Change Logs")]
         BlobStorage["Azure Blob Storage
 - Raw Distributor Excel Files
 - Normalized Data Cache
@@ -127,14 +127,14 @@ flowchart TB
     WorkflowEngine --> Domain_Services
     WorkflowEngine -.->|Optional Hook| Optional_Module
     Domain_Services --> ReplenishmentCalc
-    ReplenishmentCalc --> MySQL
-    WorkflowEngine -->|Writes Final Orders| MySQL
+    ReplenishmentCalc --> SQLServer
+    WorkflowEngine -->|Writes Final Orders| SQLServer
     WorkflowEngine -->|Enqueues Integration Events| OutboxProcessor
     OutboxProcessor --> D365Adapter & AXAdapter
     D365Adapter -->|HTTPS / REST OData| D365
     AXAdapter -->|SOAP AIF / Staging| DynAX
     D365 & DynAX -.->|Shipping / Status Updates| ErpSyncWorker
-    ErpSyncWorker -->|Updates Shipped Qty & ERP Status| MySQL
+    ErpSyncWorker -->|Updates Shipped Qty & ERP Status| SQLServer
     CutoffWorker -->|Enforces 3-Day Rules & Deadlines| WorkflowEngine
 ```
 
@@ -146,7 +146,7 @@ The solution implements **Clean Architecture** (Ports and Adapters / Onion Archi
 
 ```
 +-------------------------------------------------------------------------------+
-|                       Presentation Layer (Web / MVC)                          |
+|                       Presentation Layer (.NET Core MVC 10)                   |
 |   [Razor Views]  [HTMX / Alpine Grid]  [SignalR Hubs]  [Controllers / ViewModels]  |
 +-------------------------------------------------------------------------------+
                                         | (invokes)
@@ -168,20 +168,21 @@ The solution implements **Clean Architecture** (Ports and Adapters / Onion Archi
 +-------------------------------------------------------------------------------+
           ^                                                           ^
           | (implements)                                              | (implements)
-+-----------------------------------+   +---------------------------------------+
-|        Infrastructure Layer       |   | Optional: Container Module (Separate) |
-| - EF Core DbContext (Pomelo MySQL)|   | - 3D Bin Packing Algorithms           |
-| - Azure Blob Storage Client       |   | - Volumetric/CBM Calculation Engine   |
-| - Azure OpenAI REST Clients       |   | - Multi-Company Consolidation Rules   |
-| - D365 OData & AX 2012 Adapters   |   | - Container Fill Rate Visualizer      |
-| - Transactional Outbox Relays     |   |                                       |
-+-----------------------------------+   +---------------------------------------+
++---------------------------------------+   +---------------------------------------+
+|          Infrastructure Layer         |   | Optional: Container Module (Separate) |
+| - EF Core (Microsoft.EntityFramework- |   | - 3D Bin Packing Algorithms           |
+|   Core.SqlServer)                     |   | - Volumetric/CBM Calculation Engine   |
+| - Azure Blob Storage Client           |   | - Multi-Company Consolidation Rules   |
+| - Azure OpenAI REST Clients           |   | - Container Fill Rate Visualizer      |
+| - D365 OData & AX 2012 Adapters       |   |                                       |
+| - Transactional Outbox Relays         |   |                                       |
++---------------------------------------+   +---------------------------------------+
 ```
 
 ### 2.1 Layer Responsibilities & Design Contracts
 
 #### 1. Presentation Layer (`Bermudez.ExportPlanning.Web`)
-- **Technology**: ASP.NET Core MVC (.NET 8 LTS), Razor Views, HTMX for reactive in-place spreadsheet-like grid editing without full page reloads, Alpine.js for lightweight client state, and SignalR for real-time order roll/lock broadcasts.
+- **Technology**: .NET Core MVC (version 10), Razor Views, HTMX for reactive in-place spreadsheet-like grid editing without full page reloads, Alpine.js for lightweight client state, and SignalR for real-time order roll/lock broadcasts.
 - **Tenant & Operating Company Context**: A scoped `ICompanyContextAccessor` inspects user claims, URL route parameters, or session state to resolve the active Operating Company (`BBC`, `HSL`, `WIBISCO`, `KISS`, `SOLDANZA`).
 - **Security & Authorization**: Integrated with Microsoft Entra ID. Fine-grained authorization via ASP.NET Core Policy-based Authorization (`Requirements`: `ExportCoordinatorOnly`, `ExportManagerOverride`, `MarketingReviewer`).
 
@@ -204,7 +205,7 @@ The solution implements **Clean Architecture** (Ports and Adapters / Onion Archi
   - `FourQuantityLifecycleService`: Guarantees immutability and separation of `OriginalRequestQty`, `RecommendedQty`, `AgreedQty`, and `ShippedQty`.
 
 #### 4. Infrastructure Layer (`Bermudez.ExportPlanning.Infrastructure`)
-- **Data Persistence**: Entity Framework Core with `Pomelo.EntityFrameworkCore.MySql` targeting MySQL 8.0.
+- **Data Persistence**: Entity Framework Core with `Microsoft.EntityFrameworkCore.SqlServer` targeting SQL Server 2022 / Azure SQL Database.
 - **Blob Storage Repository**: Azure Blob Storage SDK (`Azure.Storage.Blobs`) storing immutable original distributor spreadsheets, intermediary calculation snapshots, and final signed confirmed-order workbooks.
 - **AI Gateway**: `Azure.AI.OpenAI` SDK configured for managed identity and strictly bounded to unstructured schema mapping, email thread analysis, and variance commentary.
 - **ERP Integration Adapters**:
@@ -413,366 +414,402 @@ A central business requirement is that the system **must never overwrite** histo
 
 ---
 
-## 4. MySQL Database Schema
+## 4. SQL Server / Azure SQL Database Schema
 
-The database schema is designed for MySQL 8.0+ using InnoDB, `utf8mb4` encoding, strict foreign key constraints, and strategic compound indexes for sub-second query performance.
+The database schema is designed for **Microsoft SQL Server 2022+ / Azure SQL Database** using the `dbo` schema, Unicode strings (`NVARCHAR`), precise temporal timestamps (`DATETIME2(7)`), explicit foreign key constraints, and strategic non-clustered compound indexes for sub-second query performance.
 
 ```sql
 -- =============================================================================
 -- Bermudez Group Export Order Forecasting and Planning Platform
--- Database Schema DDL for MySQL 8.0+ (InnoDB, UTF8MB4)
+-- Database Schema DDL for Microsoft SQL Server / Azure SQL Database
 -- =============================================================================
 
-CREATE DATABASE IF NOT EXISTS `bermudez_export_planning`
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE [BermudezExportPlanning];
+GO
 
-USE `bermudez_export_planning`;
+USE [BermudezExportPlanning];
+GO
 
 -- -----------------------------------------------------------------------------
 -- 1. Master Data: Operating Companies & Markets
 -- -----------------------------------------------------------------------------
-CREATE TABLE `operating_companies` (
-  `id` CHAR(36) NOT NULL,
-  `code` VARCHAR(10) NOT NULL COMMENT 'BBC, HSL, WIB, KISS, SOLDANZA',
-  `name` VARCHAR(100) NOT NULL,
-  `erp_type` ENUM('DYNAMICS_365_FO', 'DYNAMICS_AX_2012') NOT NULL,
-  `erp_company_id` VARCHAR(10) NOT NULL COMMENT 'DataAreaId in AX/D365 (e.g., bbc, hsl)',
-  `base_currency` VARCHAR(3) NOT NULL DEFAULT 'USD',
-  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_operating_companies_code` (`code`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[operating_companies] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [code] NVARCHAR(10) NOT NULL, -- BBC, HSL, WIB, KISS, SOLDANZA
+    [name] NVARCHAR(100) NOT NULL,
+    [erp_type] NVARCHAR(50) NOT NULL CHECK ([erp_type] IN ('DYNAMICS_365_FO', 'DYNAMICS_AX_2012')),
+    [erp_company_id] NVARCHAR(10) NOT NULL, -- DataAreaId in AX/D365 (e.g. bbc, hsl)
+    [base_currency] NVARCHAR(3) NOT NULL DEFAULT 'USD',
+    [is_active] BIT NOT NULL DEFAULT 1,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    [updated_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_operating_companies] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_operating_companies_code] UNIQUE ([code])
+);
+GO
 
-CREATE TABLE `markets` (
-  `id` CHAR(36) NOT NULL,
-  `code` VARCHAR(10) NOT NULL COMMENT 'SVG (St. Vincent), GUY (Guyana), etc.',
-  `name` VARCHAR(100) NOT NULL,
-  `region` VARCHAR(50) NOT NULL DEFAULT 'Caribbean',
-  `default_transit_days` INT NOT NULL DEFAULT 5,
-  `default_buffer_days` INT NOT NULL DEFAULT 8 COMMENT 'Target days of stock coverage',
-  `hurricane_season_buffer_days` INT NOT NULL DEFAULT 12,
-  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_markets_code` (`code`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[markets] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [code] NVARCHAR(10) NOT NULL, -- SVG (St. Vincent), GUY (Guyana), etc.
+    [name] NVARCHAR(100) NOT NULL,
+    [region] NVARCHAR(50) NOT NULL DEFAULT 'Caribbean',
+    [default_transit_days] INT NOT NULL DEFAULT 5,
+    [default_buffer_days] INT NOT NULL DEFAULT 8, -- Target days of stock coverage
+    [hurricane_season_buffer_days] INT NOT NULL DEFAULT 12,
+    [is_active] BIT NOT NULL DEFAULT 1,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_markets] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_markets_code] UNIQUE ([code])
+);
+GO
 
-CREATE TABLE `distributors` (
-  `id` CHAR(36) NOT NULL,
-  `market_id` CHAR(36) NOT NULL,
-  `account_number` VARCHAR(50) NOT NULL COMMENT 'ERP Customer Account ID',
-  `name` VARCHAR(150) NOT NULL,
-  `contact_email` VARCHAR(255) NOT NULL,
-  `submission_deadline_day` TINYINT NOT NULL DEFAULT 5 COMMENT '1=Mon, 5=Fri',
-  `submission_deadline_time_utc` TIME NOT NULL DEFAULT '20:00:00',
-  `auto_confirm_on_no_response` TINYINT(1) NOT NULL DEFAULT 1,
-  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_distributors_account` (`account_number`),
-  KEY `ix_distributors_market_id` (`market_id`),
-  CONSTRAINT `fk_distributors_market` FOREIGN KEY (`market_id`) REFERENCES `markets` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[distributors] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [market_id] UNIQUEIDENTIFIER NOT NULL,
+    [account_number] NVARCHAR(50) NOT NULL, -- ERP Customer Account ID
+    [name] NVARCHAR(150) NOT NULL,
+    [contact_email] NVARCHAR(255) NOT NULL,
+    [submission_deadline_day] TINYINT NOT NULL DEFAULT 5, -- 1=Mon, 5=Fri
+    [submission_deadline_time_utc] TIME(0) NOT NULL DEFAULT '20:00:00',
+    [auto_confirm_on_no_response] BIT NOT NULL DEFAULT 1,
+    [is_active] BIT NOT NULL DEFAULT 1,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_distributors] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_distributors_account] UNIQUE ([account_number]),
+    CONSTRAINT [fk_distributors_market] FOREIGN KEY ([market_id]) REFERENCES [dbo].[markets]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_distributors_market_id] ON [dbo].[distributors]([market_id]);
+GO
 
 -- -----------------------------------------------------------------------------
--- 2. Master Data: Products & Carton Specifications
+-- 2. Master Data: Products & Packaging Specifications
 -- -----------------------------------------------------------------------------
-CREATE TABLE `products` (
-  `id` CHAR(36) NOT NULL,
-  `operating_company_id` CHAR(36) NOT NULL,
-  `sku_code` VARCHAR(50) NOT NULL COMMENT 'ERP ItemId (e.g. FG30100)',
-  `description` VARCHAR(255) NOT NULL,
-  `brand` VARCHAR(100) NOT NULL,
-  `category` VARCHAR(100) NOT NULL COMMENT 'Crackers, Snacks, Biscuits',
-  `pack_size` VARCHAR(50) NOT NULL COMMENT 'e.g. 120 x 40g, 24 x 5oz',
-  `case_pack_qty` INT NOT NULL DEFAULT 1,
-  `carton_length_cm` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-  `carton_width_cm` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-  `carton_height_cm` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-  `carton_gross_weight_kg` DECIMAL(8,3) NOT NULL DEFAULT 0.000,
-  `carton_cubic_feet` DECIMAL(8,4) NOT NULL DEFAULT 0.0000,
-  `shelf_life_days` INT NOT NULL DEFAULT 180,
-  `unit_price_fob` DECIMAL(18,4) NOT NULL DEFAULT 0.0000,
-  `unit_price_cif` DECIMAL(18,4) NOT NULL DEFAULT 0.0000,
-  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_company_sku` (`operating_company_id`, `sku_code`),
-  KEY `ix_products_brand` (`brand`),
-  CONSTRAINT `fk_products_company` FOREIGN KEY (`operating_company_id`) REFERENCES `operating_companies` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[products] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [operating_company_id] UNIQUEIDENTIFIER NOT NULL,
+    [sku_code] NVARCHAR(50) NOT NULL, -- ERP ItemId (e.g. FG30100)
+    [description] NVARCHAR(255) NOT NULL,
+    [brand] NVARCHAR(100) NOT NULL,
+    [category] NVARCHAR(100) NOT NULL, -- Crackers, Snacks, Biscuits
+    [pack_size] NVARCHAR(50) NOT NULL, -- e.g. 120 x 40g, 24 x 5oz
+    [case_pack_qty] INT NOT NULL DEFAULT 1,
+    [carton_length_cm] DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    [carton_width_cm] DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    [carton_height_cm] DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    [carton_gross_weight_kg] DECIMAL(8,3) NOT NULL DEFAULT 0.000,
+    [carton_cubic_feet] DECIMAL(8,4) NOT NULL DEFAULT 0.0000,
+    [shelf_life_days] INT NOT NULL DEFAULT 180,
+    [unit_price_fob] DECIMAL(18,4) NOT NULL DEFAULT 0.0000,
+    [unit_price_cif] DECIMAL(18,4) NOT NULL DEFAULT 0.0000,
+    [is_active] BIT NOT NULL DEFAULT 1,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_products] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_company_sku] UNIQUE ([operating_company_id], [sku_code]),
+    CONSTRAINT [fk_products_company] FOREIGN KEY ([operating_company_id]) REFERENCES [dbo].[operating_companies]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_products_brand] ON [dbo].[products]([brand]);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 3. Shipping Lines & Vessel Sailings
 -- -----------------------------------------------------------------------------
-CREATE TABLE `shipping_lines` (
-  `id` CHAR(36) NOT NULL,
-  `code` VARCHAR(20) NOT NULL COMMENT 'TROPICAL, CMA_CGM, KING_OCEAN',
-  `name` VARCHAR(100) NOT NULL,
-  `contact_info` VARCHAR(255) NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_shipping_lines_code` (`code`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[shipping_lines] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [code] NVARCHAR(20) NOT NULL, -- TROPICAL, CMA_CGM, KING_OCEAN
+    [name] NVARCHAR(100) NOT NULL,
+    [contact_info] NVARCHAR(255) NULL,
+    CONSTRAINT [pk_shipping_lines] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_shipping_lines_code] UNIQUE ([code])
+);
+GO
 
-CREATE TABLE `vessel_sailings` (
-  `id` CHAR(36) NOT NULL,
-  `market_id` CHAR(36) NOT NULL,
-  `shipping_line_id` CHAR(36) NOT NULL,
-  `vessel_name` VARCHAR(100) NOT NULL,
-  `voyage_number` VARCHAR(50) NOT NULL,
-  `departure_port` VARCHAR(100) NOT NULL DEFAULT 'Port of Spain',
-  `arrival_port` VARCHAR(100) NOT NULL,
-  `sailing_date` DATE NOT NULL,
-  `arrival_date` DATE NOT NULL,
-  `cutoff_datetime_utc` DATETIME(6) NOT NULL,
-  `status` ENUM('SCHEDULED', 'CUTOFF_LOCKED', 'DEPARTED', 'ROLLED', 'CANCELLED') NOT NULL DEFAULT 'SCHEDULED',
-  `rolled_to_sailing_id` CHAR(36) NULL,
-  `roll_reason` VARCHAR(255) NULL,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  KEY `ix_sailings_market_date` (`market_id`, `sailing_date`),
-  KEY `ix_sailings_status` (`status`),
-  CONSTRAINT `fk_sailings_market` FOREIGN KEY (`market_id`) REFERENCES `markets` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_sailings_shipping_line` FOREIGN KEY (`shipping_line_id`) REFERENCES `shipping_lines` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_sailings_rolled_to` FOREIGN KEY (`rolled_to_sailing_id`) REFERENCES `vessel_sailings` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[vessel_sailings] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [market_id] UNIQUEIDENTIFIER NOT NULL,
+    [shipping_line_id] UNIQUEIDENTIFIER NOT NULL,
+    [vessel_name] NVARCHAR(100) NOT NULL,
+    [voyage_number] NVARCHAR(50) NOT NULL,
+    [departure_port] NVARCHAR(100) NOT NULL DEFAULT 'Port of Spain',
+    [arrival_port] NVARCHAR(100) NOT NULL,
+    [sailing_date] DATE NOT NULL,
+    [arrival_date] DATE NOT NULL,
+    [cutoff_datetime_utc] DATETIME2(7) NOT NULL,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'SCHEDULED' 
+        CHECK ([status] IN ('SCHEDULED', 'CUTOFF_LOCKED', 'DEPARTED', 'ROLLED', 'CANCELLED')),
+    [rolled_to_sailing_id] UNIQUEIDENTIFIER NULL,
+    [roll_reason] NVARCHAR(255) NULL,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_vessel_sailings] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [fk_sailings_market] FOREIGN KEY ([market_id]) REFERENCES [dbo].[markets]([id]),
+    CONSTRAINT [fk_sailings_shipping_line] FOREIGN KEY ([shipping_line_id]) REFERENCES [dbo].[shipping_lines]([id]),
+    CONSTRAINT [fk_sailings_rolled_to] FOREIGN KEY ([rolled_to_sailing_id]) REFERENCES [dbo].[vessel_sailings]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_sailings_market_date] ON [dbo].[vessel_sailings]([market_id], [sailing_date]);
+CREATE NONCLUSTERED INDEX [ix_sailings_status] ON [dbo].[vessel_sailings]([status]);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 4. Planning Cycles & Market Planning Records
 -- -----------------------------------------------------------------------------
-CREATE TABLE `planning_cycles` (
-  `id` CHAR(36) NOT NULL,
-  `cycle_year` INT NOT NULL,
-  `week_number` INT NOT NULL,
-  `start_date` DATE NOT NULL,
-  `end_date` DATE NOT NULL,
-  `submission_deadline_utc` DATETIME(6) NOT NULL,
-  `status` ENUM('OPEN', 'IN_REVIEW', 'CONFIRMED', 'CLOSED', 'ARCHIVED') NOT NULL DEFAULT 'OPEN',
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_planning_cycles_year_week` (`cycle_year`, `week_number`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[planning_cycles] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [cycle_year] INT NOT NULL,
+    [week_number] INT NOT NULL,
+    [start_date] DATE NOT NULL,
+    [end_date] DATE NOT NULL,
+    [submission_deadline_utc] DATETIME2(7) NOT NULL,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'OPEN'
+        CHECK ([status] IN ('OPEN', 'IN_REVIEW', 'CONFIRMED', 'CLOSED', 'ARCHIVED')),
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_planning_cycles] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_planning_cycles_year_week] UNIQUE ([cycle_year], [week_number])
+);
+GO
 
-CREATE TABLE `market_planning_records` (
-  `id` CHAR(36) NOT NULL,
-  `planning_cycle_id` CHAR(36) NOT NULL,
-  `market_id` CHAR(36) NOT NULL,
-  `operating_company_id` CHAR(36) NOT NULL,
-  `assigned_coordinator_id` VARCHAR(100) NOT NULL,
-  `status` ENUM('PENDING_UPLOAD', 'PROCESSING', 'REVIEW_READY', 'REVISIONS_UNDERWAY', 'CONFIRMED', 'EXPORTED_TO_ERP') NOT NULL DEFAULT 'PENDING_UPLOAD',
-  `raw_spreadsheet_blob_url` VARCHAR(1000) NULL,
-  `market_sheet_blob_url` VARCHAR(1000) NULL,
-  `notes` TEXT NULL,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_cycle_market_company` (`planning_cycle_id`, `market_id`, `operating_company_id`),
-  KEY `ix_planning_status` (`status`),
-  CONSTRAINT `fk_mpr_cycle` FOREIGN KEY (`planning_cycle_id`) REFERENCES `planning_cycles` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_mpr_market` FOREIGN KEY (`market_id`) REFERENCES `markets` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_mpr_company` FOREIGN KEY (`operating_company_id`) REFERENCES `operating_companies` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[market_planning_records] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [planning_cycle_id] UNIQUEIDENTIFIER NOT NULL,
+    [market_id] UNIQUEIDENTIFIER NOT NULL,
+    [operating_company_id] UNIQUEIDENTIFIER NOT NULL,
+    [assigned_coordinator_id] NVARCHAR(100) NOT NULL,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'PENDING_UPLOAD'
+        CHECK ([status] IN ('PENDING_UPLOAD', 'PROCESSING', 'REVIEW_READY', 'REVISIONS_UNDERWAY', 'CONFIRMED', 'EXPORTED_TO_ERP')),
+    [raw_spreadsheet_blob_url] NVARCHAR(1000) NULL,
+    [market_sheet_blob_url] NVARCHAR(1000) NULL,
+    [notes] NVARCHAR(MAX) NULL,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    [updated_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_market_planning_records] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_cycle_market_company] UNIQUE ([planning_cycle_id], [market_id], [operating_company_id]),
+    CONSTRAINT [fk_mpr_cycle] FOREIGN KEY ([planning_cycle_id]) REFERENCES [dbo].[planning_cycles]([id]),
+    CONSTRAINT [fk_mpr_market] FOREIGN KEY ([market_id]) REFERENCES [dbo].[markets]([id]),
+    CONSTRAINT [fk_mpr_company] FOREIGN KEY ([operating_company_id]) REFERENCES [dbo].[operating_companies]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_planning_status] ON [dbo].[market_planning_records]([status]);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 5. Market Planning Lines & 4-Quantity Tracking
 -- -----------------------------------------------------------------------------
-CREATE TABLE `market_planning_lines` (
-  `id` CHAR(36) NOT NULL,
-  `market_planning_record_id` CHAR(36) NOT NULL,
-  `product_id` CHAR(36) NOT NULL,
-  `opening_stock` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `received_orders_stock` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `closing_physical_stock` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `stock_variance` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `average_daily_sales` DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
-  `target_cover_days` INT NOT NULL DEFAULT 8,
-  `safety_stock_cartons` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  
-  -- The 4 Discrete Quantities
-  `original_requested_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT 'Customer / Distributor PO request',
-  `recommended_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT 'Deterministic algorithmic recommendation',
-  `agreed_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT 'Agreed after commercial review',
-  `shipped_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT 'Actual quantity invoiced and shipped from ERP',
-  
-  `revision_reason` ENUM('NONE', 'DISTRIBUTOR_REVISED', 'PRODUCTION_CONSTRAINT', 'SUBSTITUTED', 'BUFFER_INCREASE', 'CONTAINER_OPTIMIZATION', 'ROLLED_FORWARD') NOT NULL DEFAULT 'NONE',
-  `revision_notes` VARCHAR(500) NULL,
-  `substituted_product_id` CHAR(36) NULL,
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_mpr_product` (`market_planning_record_id`, `product_id`),
-  CONSTRAINT `fk_mpl_mpr` FOREIGN KEY (`market_planning_record_id`) REFERENCES `market_planning_records` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_mpl_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_mpl_sub_product` FOREIGN KEY (`substituted_product_id`) REFERENCES `products` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[market_planning_lines] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [market_planning_record_id] UNIQUEIDENTIFIER NOT NULL,
+    [product_id] UNIQUEIDENTIFIER NOT NULL,
+    [opening_stock] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [received_orders_stock] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [closing_physical_stock] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [stock_variance] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [average_daily_sales] DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+    [target_cover_days] INT NOT NULL DEFAULT 8,
+    [safety_stock_cartons] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    
+    -- The 4 Discrete Quantities
+    [original_requested_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00, -- Customer / Distributor PO request
+    [recommended_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00,        -- Deterministic algorithmic recommendation
+    [agreed_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00,             -- Agreed after commercial review
+    [shipped_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00,            -- Actual quantity invoiced & shipped from ERP
+    
+    [revision_reason] NVARCHAR(50) NOT NULL DEFAULT 'NONE'
+        CHECK ([revision_reason] IN ('NONE', 'DISTRIBUTOR_REVISED', 'PRODUCTION_CONSTRAINT', 'SUBSTITUTED', 'BUFFER_INCREASE', 'CONTAINER_OPTIMIZATION', 'ROLLED_FORWARD')),
+    [revision_notes] NVARCHAR(500) NULL,
+    [substituted_product_id] UNIQUEIDENTIFIER NULL,
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    [updated_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_market_planning_lines] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_mpr_product] UNIQUE ([market_planning_record_id], [product_id]),
+    CONSTRAINT [fk_mpl_mpr] FOREIGN KEY ([market_planning_record_id]) REFERENCES [dbo].[market_planning_records]([id]) ON DELETE CASCADE,
+    CONSTRAINT [fk_mpl_product] FOREIGN KEY ([product_id]) REFERENCES [dbo].[products]([id]),
+    CONSTRAINT [fk_mpl_sub_product] FOREIGN KEY ([substituted_product_id]) REFERENCES [dbo].[products]([id])
+);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 6. Rolling 6-Week Horizon Projections
 -- -----------------------------------------------------------------------------
-CREATE TABLE `rolling_horizon_projections` (
-  `id` CHAR(36) NOT NULL,
-  `market_planning_line_id` CHAR(36) NOT NULL,
-  `week_index` TINYINT NOT NULL COMMENT '1 to 6',
-  `target_sailing_id` CHAR(36) NOT NULL,
-  `projected_beginning_stock` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `forecast_sales_cartons` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `in_transit_arrival_cartons` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `projected_ending_stock` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `projected_days_of_cover` INT NOT NULL DEFAULT 0,
-  `recommended_cartons` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_line_week` (`market_planning_line_id`, `week_index`),
-  CONSTRAINT `fk_rhp_line` FOREIGN KEY (`market_planning_line_id`) REFERENCES `market_planning_lines` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_rhp_sailing` FOREIGN KEY (`target_sailing_id`) REFERENCES `vessel_sailings` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[rolling_horizon_projections] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [market_planning_line_id] UNIQUEIDENTIFIER NOT NULL,
+    [week_index] TINYINT NOT NULL, -- 1 to 6
+    [target_sailing_id] UNIQUEIDENTIFIER NOT NULL,
+    [projected_beginning_stock] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [forecast_sales_cartons] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [in_transit_arrival_cartons] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [projected_ending_stock] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [projected_days_of_cover] INT NOT NULL DEFAULT 0,
+    [recommended_cartons] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    CONSTRAINT [pk_rolling_horizon_projections] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_line_week] UNIQUE ([market_planning_line_id], [week_index]),
+    CONSTRAINT [fk_rhp_line] FOREIGN KEY ([market_planning_line_id]) REFERENCES [dbo].[market_planning_lines]([id]) ON DELETE CASCADE,
+    CONSTRAINT [fk_rhp_sailing] FOREIGN KEY ([target_sailing_id]) REFERENCES [dbo].[vessel_sailings]([id])
+);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 7. Confirmed Sales Orders & ERP Linkage
 -- -----------------------------------------------------------------------------
-CREATE TABLE `confirmed_sales_orders` (
-  `id` CHAR(36) NOT NULL,
-  `market_planning_record_id` CHAR(36) NOT NULL,
-  `operating_company_id` CHAR(36) NOT NULL,
-  `distributor_id` CHAR(36) NOT NULL,
-  `target_sailing_id` CHAR(36) NOT NULL,
-  `order_number` VARCHAR(50) NOT NULL COMMENT 'Platform Order Ref (e.g. BGP-2026-00452)',
-  `erp_sales_order_id` VARCHAR(50) NULL COMMENT 'Returned Dynamics 365 / AX Order ID (e.g. HS1335)',
-  `delivery_terms` ENUM('CIF', 'FOB') NOT NULL DEFAULT 'CIF',
-  `order_date` DATE NOT NULL,
-  `total_cartons` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `total_weight_kg` DECIMAL(12,3) NOT NULL DEFAULT 0.000,
-  `total_cubic_meters` DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
-  `total_amount_fob` DECIMAL(18,2) NOT NULL DEFAULT 0.00,
-  `total_amount_cif` DECIMAL(18,2) NOT NULL DEFAULT 0.00,
-  `status` ENUM('DRAFT', 'CONFIRMED', 'QUEUED_FOR_ERP', 'SENT_TO_ERP', 'SYNCED_WITH_ERP', 'INVOICED_IN_ERP', 'CANCELLED', 'ROLLED') NOT NULL DEFAULT 'DRAFT',
-  `approved_by_manager_user_id` VARCHAR(100) NULL,
-  `confirmed_at_utc` DATETIME(6) NULL,
-  `controlled_document_blob_url` VARCHAR(1000) NULL,
-  `controlled_document_sha256` CHAR(64) NULL COMMENT 'Cryptographic hash of approved confirmation sheet',
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_order_number` (`order_number`),
-  KEY `ix_orders_sailing` (`target_sailing_id`),
-  KEY `ix_orders_erp_id` (`erp_sales_order_id`),
-  CONSTRAINT `fk_cso_mpr` FOREIGN KEY (`market_planning_record_id`) REFERENCES `market_planning_records` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_cso_company` FOREIGN KEY (`operating_company_id`) REFERENCES `operating_companies` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_cso_distributor` FOREIGN KEY (`distributor_id`) REFERENCES `distributors` (`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_cso_sailing` FOREIGN KEY (`target_sailing_id`) REFERENCES `vessel_sailings` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[confirmed_sales_orders] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [market_planning_record_id] UNIQUEIDENTIFIER NOT NULL,
+    [operating_company_id] UNIQUEIDENTIFIER NOT NULL,
+    [distributor_id] UNIQUEIDENTIFIER NOT NULL,
+    [target_sailing_id] UNIQUEIDENTIFIER NOT NULL,
+    [order_number] NVARCHAR(50) NOT NULL, -- Platform Order Ref (e.g. BGP-2026-00452)
+    [erp_sales_order_id] NVARCHAR(50) NULL, -- Returned Dynamics 365 / AX Order ID (e.g. HS1335)
+    [delivery_terms] NVARCHAR(10) NOT NULL DEFAULT 'CIF' CHECK ([delivery_terms] IN ('CIF', 'FOB')),
+    [order_date] DATE NOT NULL,
+    [total_cartons] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [total_weight_kg] DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+    [total_cubic_meters] DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+    [total_amount_fob] DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    [total_amount_cif] DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'DRAFT'
+        CHECK ([status] IN ('DRAFT', 'CONFIRMED', 'QUEUED_FOR_ERP', 'SENT_TO_ERP', 'SYNCED_WITH_ERP', 'INVOICED_IN_ERP', 'CANCELLED', 'ROLLED')),
+    [approved_by_manager_user_id] NVARCHAR(100) NULL,
+    [confirmed_at_utc] DATETIME2(7) NULL,
+    [controlled_document_blob_url] NVARCHAR(1000) NULL,
+    [controlled_document_sha256] CHAR(64) NULL, -- Cryptographic hash of approved confirmation sheet
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    [updated_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_confirmed_sales_orders] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_order_number] UNIQUE ([order_number]),
+    CONSTRAINT [fk_cso_mpr] FOREIGN KEY ([market_planning_record_id]) REFERENCES [dbo].[market_planning_records]([id]),
+    CONSTRAINT [fk_cso_company] FOREIGN KEY ([operating_company_id]) REFERENCES [dbo].[operating_companies]([id]),
+    CONSTRAINT [fk_cso_distributor] FOREIGN KEY ([distributor_id]) REFERENCES [dbo].[distributors]([id]),
+    CONSTRAINT [fk_cso_sailing] FOREIGN KEY ([target_sailing_id]) REFERENCES [dbo].[vessel_sailings]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_orders_sailing] ON [dbo].[confirmed_sales_orders]([target_sailing_id]);
+CREATE NONCLUSTERED INDEX [ix_orders_erp_id] ON [dbo].[confirmed_sales_orders]([erp_sales_order_id]);
+GO
 
-CREATE TABLE `confirmed_order_lines` (
-  `id` CHAR(36) NOT NULL,
-  `confirmed_sales_order_id` CHAR(36) NOT NULL,
-  `market_planning_line_id` CHAR(36) NOT NULL,
-  `product_id` CHAR(36) NOT NULL,
-  `line_number` INT NOT NULL,
-  `agreed_carton_qty` DECIMAL(12,2) NOT NULL,
-  `unit_price` DECIMAL(18,4) NOT NULL,
-  `line_total_amount` DECIMAL(18,2) NOT NULL,
-  `erp_line_number` VARCHAR(50) NULL,
-  `shipped_carton_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `invoiced_carton_qty` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  `status` ENUM('CONFIRMED', 'IN_PRODUCTION', 'SHIPPED', 'SUBSTITUTED', 'CANCELLED') NOT NULL DEFAULT 'CONFIRMED',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_order_line` (`confirmed_sales_order_id`, `line_number`),
-  CONSTRAINT `fk_col_order` FOREIGN KEY (`confirmed_sales_order_id`) REFERENCES `confirmed_sales_orders` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_col_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[confirmed_order_lines] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [confirmed_sales_order_id] UNIQUEIDENTIFIER NOT NULL,
+    [market_planning_line_id] UNIQUEIDENTIFIER NOT NULL,
+    [product_id] UNIQUEIDENTIFIER NOT NULL,
+    [line_number] INT NOT NULL,
+    [agreed_carton_qty] DECIMAL(12,2) NOT NULL,
+    [unit_price] DECIMAL(18,4) NOT NULL,
+    [line_total_amount] DECIMAL(18,2) NOT NULL,
+    [erp_line_number] NVARCHAR(50) NULL,
+    [shipped_carton_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [invoiced_carton_qty] DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'CONFIRMED'
+        CHECK ([status] IN ('CONFIRMED', 'IN_PRODUCTION', 'SHIPPED', 'SUBSTITUTED', 'CANCELLED')),
+    CONSTRAINT [pk_confirmed_order_lines] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [uq_order_line] UNIQUE ([confirmed_sales_order_id], [line_number]),
+    CONSTRAINT [fk_col_order] FOREIGN KEY ([confirmed_sales_order_id]) REFERENCES [dbo].[confirmed_sales_orders]([id]) ON DELETE CASCADE,
+    CONSTRAINT [fk_col_product] FOREIGN KEY ([product_id]) REFERENCES [dbo].[products]([id])
+);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 8. Granular Change Logs & Order Movement History
 -- -----------------------------------------------------------------------------
-CREATE TABLE `order_change_logs` (
-  `id` CHAR(36) NOT NULL,
-  `confirmed_sales_order_id` CHAR(36) NOT NULL,
-  `confirmed_order_line_id` CHAR(36) NULL,
-  `change_type` ENUM('REVISED_QTY', 'ROLLED_SAILING', 'SUBSTITUTED_PRODUCT', 'CANCELLED_LINE', 'CUTOFF_OVERRIDE', 'ERP_SYNC_DISCREPANCY') NOT NULL,
-  `field_name` VARCHAR(50) NOT NULL,
-  `previous_value` VARCHAR(500) NULL,
-  `new_value` VARCHAR(500) NOT NULL,
-  `reason` VARCHAR(500) NOT NULL COMMENT 'e.g. "Moved to sail 20/07/26 due to vessel delay"',
-  `changed_by_user_id` VARCHAR(100) NOT NULL,
-  `approved_by_user_id` VARCHAR(100) NULL,
-  `timestamp_utc` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  KEY `ix_change_order_id` (`confirmed_sales_order_id`),
-  CONSTRAINT `fk_ocl_order` FOREIGN KEY (`confirmed_sales_order_id`) REFERENCES `confirmed_sales_orders` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[order_change_logs] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [confirmed_sales_order_id] UNIQUEIDENTIFIER NOT NULL,
+    [confirmed_order_line_id] UNIQUEIDENTIFIER NULL,
+    [change_type] NVARCHAR(50) NOT NULL
+        CHECK ([change_type] IN ('REVISED_QTY', 'ROLLED_SAILING', 'SUBSTITUTED_PRODUCT', 'CANCELLED_LINE', 'CUTOFF_OVERRIDE', 'ERP_SYNC_DISCREPANCY')),
+    [field_name] NVARCHAR(50) NOT NULL,
+    [previous_value] NVARCHAR(500) NULL,
+    [new_value] NVARCHAR(500) NOT NULL,
+    [reason] NVARCHAR(500) NOT NULL, -- e.g. "Moved to sail 20/07/26 due to vessel delay"
+    [changed_by_user_id] NVARCHAR(100) NOT NULL,
+    [approved_by_user_id] NVARCHAR(100) NULL,
+    [timestamp_utc] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_order_change_logs] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [fk_ocl_order] FOREIGN KEY ([confirmed_sales_order_id]) REFERENCES [dbo].[confirmed_sales_orders]([id]) ON DELETE CASCADE
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_change_order_id] ON [dbo].[order_change_logs]([confirmed_sales_order_id]);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 9. Container Load Optimization (Separable Module Schema)
 -- -----------------------------------------------------------------------------
-CREATE TABLE `container_load_plans` (
-  `id` CHAR(36) NOT NULL,
-  `target_sailing_id` CHAR(36) NOT NULL,
-  `container_number` VARCHAR(50) NOT NULL,
-  `container_type` ENUM('20FT', '40FT', '40HC') NOT NULL,
-  `max_payload_kg` DECIMAL(10,2) NOT NULL DEFAULT 26000.00,
-  `usable_volume_cbm` DECIMAL(10,2) NOT NULL DEFAULT 67.50,
-  `allocated_payload_kg` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  `allocated_volume_cbm` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  `weight_utilization_pct` DECIMAL(5,2) NOT NULL DEFAULT 0.00,
-  `volume_utilization_pct` DECIMAL(5,2) NOT NULL DEFAULT 0.00,
-  `is_consolidated` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 if multi-company (e.g. BBC + HSL)',
-  `status` ENUM('OPEN', 'OPTIMIZED', 'APPROVED', 'DISPATCHED') NOT NULL DEFAULT 'OPEN',
-  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  KEY `ix_clp_sailing` (`target_sailing_id`),
-  CONSTRAINT `fk_clp_sailing` FOREIGN KEY (`target_sailing_id`) REFERENCES `vessel_sailings` (`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[container_load_plans] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [target_sailing_id] UNIQUEIDENTIFIER NOT NULL,
+    [container_number] NVARCHAR(50) NOT NULL,
+    [container_type] NVARCHAR(10) NOT NULL CHECK ([container_type] IN ('20FT', '40FT', '40HC')),
+    [max_payload_kg] DECIMAL(10,2) NOT NULL DEFAULT 26000.00,
+    [usable_volume_cbm] DECIMAL(10,2) NOT NULL DEFAULT 67.50,
+    [allocated_payload_kg] DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    [allocated_volume_cbm] DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    [weight_utilization_pct] DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    [volume_utilization_pct] DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    [is_consolidated] BIT NOT NULL DEFAULT 0, -- 1 if multi-company (e.g. BBC + HSL)
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'OPEN' CHECK ([status] IN ('OPEN', 'OPTIMIZED', 'APPROVED', 'DISPATCHED')),
+    [created_at] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_container_load_plans] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [fk_clp_sailing] FOREIGN KEY ([target_sailing_id]) REFERENCES [dbo].[vessel_sailings]([id])
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_clp_sailing] ON [dbo].[container_load_plans]([target_sailing_id]);
+GO
 
-CREATE TABLE `container_items` (
-  `id` CHAR(36) NOT NULL,
-  `container_load_plan_id` CHAR(36) NOT NULL,
-  `confirmed_order_line_id` CHAR(36) NOT NULL,
-  `product_id` CHAR(36) NOT NULL,
-  `operating_company_id` CHAR(36) NOT NULL,
-  `carton_count` INT NOT NULL,
-  `total_weight_kg` DECIMAL(10,2) NOT NULL,
-  `total_cbm` DECIMAL(10,4) NOT NULL,
-  PRIMARY KEY (`id`),
-  CONSTRAINT `fk_ci_plan` FOREIGN KEY (`container_load_plan_id`) REFERENCES `container_load_plans` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_ci_order_line` FOREIGN KEY (`confirmed_order_line_id`) REFERENCES `confirmed_order_lines` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[container_items] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [container_load_plan_id] UNIQUEIDENTIFIER NOT NULL,
+    [confirmed_order_line_id] UNIQUEIDENTIFIER NOT NULL,
+    [product_id] UNIQUEIDENTIFIER NOT NULL,
+    [operating_company_id] UNIQUEIDENTIFIER NOT NULL,
+    [carton_count] INT NOT NULL,
+    [total_weight_kg] DECIMAL(10,2) NOT NULL,
+    [total_cbm] DECIMAL(10,4) NOT NULL,
+    CONSTRAINT [pk_container_items] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [fk_ci_plan] FOREIGN KEY ([container_load_plan_id]) REFERENCES [dbo].[container_load_plans]([id]) ON DELETE CASCADE,
+    CONSTRAINT [fk_ci_order_line] FOREIGN KEY ([confirmed_order_line_id]) REFERENCES [dbo].[confirmed_order_lines]([id]) ON DELETE CASCADE
+);
+GO
 
 -- -----------------------------------------------------------------------------
 -- 10. ERP Transactional Outbox & Audit Logs
 -- -----------------------------------------------------------------------------
-CREATE TABLE `erp_outbox_messages` (
-  `id` CHAR(36) NOT NULL,
-  `operating_company_id` CHAR(36) NOT NULL,
-  `aggregate_type` VARCHAR(50) NOT NULL COMMENT 'ConfirmedSalesOrder',
-  `aggregate_id` CHAR(36) NOT NULL,
-  `event_type` VARCHAR(50) NOT NULL COMMENT 'SalesOrderConfirmed, SalesOrderRolled',
-  `payload_json` JSON NOT NULL,
-  `created_at_utc` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `processed_at_utc` DATETIME(6) NULL,
-  `retry_count` INT NOT NULL DEFAULT 0,
-  `max_retries` INT NOT NULL DEFAULT 5,
-  `last_error` TEXT NULL,
-  `status` ENUM('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'DEAD_LETTER') NOT NULL DEFAULT 'PENDING',
-  PRIMARY KEY (`id`),
-  KEY `ix_outbox_poll` (`status`, `retry_count`, `created_at_utc`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[erp_outbox_messages] (
+    [id] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),
+    [operating_company_id] UNIQUEIDENTIFIER NOT NULL,
+    [aggregate_type] NVARCHAR(50) NOT NULL, -- ConfirmedSalesOrder
+    [aggregate_id] UNIQUEIDENTIFIER NOT NULL,
+    [event_type] NVARCHAR(50) NOT NULL,    -- SalesOrderConfirmed, SalesOrderRolled
+    [payload_json] NVARCHAR(MAX) NOT NULL,
+    [created_at_utc] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    [processed_at_utc] DATETIME2(7) NULL,
+    [retry_count] INT NOT NULL DEFAULT 0,
+    [max_retries] INT NOT NULL DEFAULT 5,
+    [last_error] NVARCHAR(MAX) NULL,
+    [status] NVARCHAR(50) NOT NULL DEFAULT 'PENDING'
+        CHECK ([status] IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'DEAD_LETTER')),
+    CONSTRAINT [pk_erp_outbox_messages] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [ck_payload_is_json] CHECK (ISJSON([payload_json]) = 1)
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_outbox_poll] ON [dbo].[erp_outbox_messages]([status], [retry_count], [created_at_utc]);
+GO
 
-CREATE TABLE `system_audit_logs` (
-  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `entity_name` VARCHAR(100) NOT NULL,
-  `entity_id` VARCHAR(36) NOT NULL,
-  `action` VARCHAR(50) NOT NULL COMMENT 'CREATE, UPDATE, DELETE, OVERRIDE',
-  `actor_user_id` VARCHAR(100) NOT NULL,
-  `actor_role` VARCHAR(50) NOT NULL,
-  `details_json` JSON NULL,
-  `ip_address` VARCHAR(45) NULL,
-  `timestamp_utc` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  KEY `ix_audit_entity` (`entity_name`, `entity_id`),
-  KEY `ix_audit_time` (`timestamp_utc`)
-) ENGINE=InnoDB;
+CREATE TABLE [dbo].[system_audit_logs] (
+    [id] BIGINT IDENTITY(1,1) NOT NULL,
+    [entity_name] NVARCHAR(100) NOT NULL,
+    [entity_id] UNIQUEIDENTIFIER NOT NULL,
+    [action] NVARCHAR(50) NOT NULL, -- CREATE, UPDATE, DELETE, OVERRIDE
+    [actor_user_id] NVARCHAR(100) NOT NULL,
+    [actor_role] NVARCHAR(50) NOT NULL,
+    [details_json] NVARCHAR(MAX) NULL,
+    [ip_address] NVARCHAR(45) NULL,
+    [timestamp_utc] DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [pk_system_audit_logs] PRIMARY KEY CLUSTERED ([id]),
+    CONSTRAINT [ck_audit_is_json] CHECK ([details_json] IS NULL OR ISJSON([details_json]) = 1)
+);
+GO
+CREATE NONCLUSTERED INDEX [ix_audit_entity] ON [dbo].[system_audit_logs]([entity_name], [entity_id]);
+CREATE NONCLUSTERED INDEX [ix_audit_time] ON [dbo].[system_audit_logs]([timestamp_utc]);
+GO
 
 
 ## 5. End-to-End Process Flow
@@ -785,11 +822,11 @@ sequenceDiagram
     actor Distr as Overseas Distributor
     actor Coord as Export Coordinator
     actor Mgr as Export Manager / Mktg
-    participant Web as ASP.NET Core MVC (Web)
+    participant Web as .NET Core MVC 10 (Web)
     participant Blob as Azure Blob Storage
     participant AI as Azure OpenAI Service
     participant Core as Deterministic Engine
-    participant DB as MySQL Database
+    participant DB as SQL Server (Azure SQL)
     participant Outbox as ERP Outbox Worker
     participant ERP as Dynamics 365 / AX 2012
 
@@ -837,11 +874,11 @@ sequenceDiagram
 - Files are received via web upload or ingested automatically through a Microsoft Graph API background listener connecting to the group export shared mailbox.
 - The raw file is immediately streamed to **Azure Blob Storage** at the path:
   `distributor-uploads/{year}/W{week}/{distributorId}/{guid}_{filename}.xlsx`
-- The file's SHA-256 hash is computed and stored in the database for auditability.
+- The file's SHA-256 hash is computed and stored in SQL Server for auditability.
 
 #### Step 2: Semantic Data Extraction & Normalization
 - Distributor workbooks have irregular layouts (e.g. St. Vincent has 5 company tabs: BERMUDEZ, WIBISCO, HOLIDAY, SOLDANZA, KISS, with varying header positions and merged cells).
-- The `DistributorFileIngestionService` extracts data using `openpyxl` / `ClosedXML`.
+- The `DistributorFileIngestionService` extracts data using `ClosedXML`.
 - If an unrecognized template layout is detected, the `AzureOpenAiExtractor` maps the irregular sheet columns into a canonical JSON structure:
   - SKU Code / Product Description
   - Opening Stock
@@ -886,8 +923,8 @@ ceil 	imes 	ext{CasePackQty}$$
 
 #### Step 5: Deadline Enforcement & 3-Day Sailing Cutoff
 - **No-Response Rule**: If the distributor fails to respond before the weekly deadline:
-  - If `AutoConfirmOnNoResponse = true`: System auto-accepts the `RecommendedQty` and marks the order `AutoConfirmed`.
-  - If `AutoConfirmOnNoResponse = false`: Order is escalated to the Export Manager and flagged for manual intervention.
+  - If `AutoConfirmOnNoResponse = 1`: System auto-accepts the `RecommendedQty` and marks the order `AutoConfirmed`.
+  - If `AutoConfirmOnNoResponse = 0`: Order is escalated to the Export Manager and flagged for manual intervention.
 - **3-Day Sailing Cutoff**: Exactly 72 hours prior to scheduled vessel departure (`CutoffDateTimeUtc`), the order is locked against modifications to allow warehouse staging, container stuffing, and customs clearance. Overrides require Export Manager authentication.
 
 #### Step 6: Order Confirmation & Cryptographic Workbook Generation
@@ -896,7 +933,7 @@ ceil 	imes 	ext{CasePackQty}$$
 - The workbook is permanently archived in Azure Blob Storage.
 
 #### Step 7: ERP Sales Order Creation via Transactional Outbox
-- The application writes the confirmed order to the database and enqueues an event into `erp_outbox_messages` in a single ACID transaction.
+- The application writes the confirmed order to SQL Server and enqueues an event into `erp_outbox_messages` in a single ACID transaction.
 - A background worker (`OutboxProcessorService`) reads pending messages and executes the target ERP adapter:
   - **Dynamics 365 F&O**: Calls the OData v4 REST API against legal entity entities `SalesOrderHeadersV2` and `SalesOrderLinesV2`.
   - **Dynamics AX 2012**: Calls AIF SOAP web services or posts to high-speed SQL staging tables.
@@ -970,7 +1007,7 @@ ceil 	imes 	ext{CasePackQty}$$
   1. Scheduler evaluates all `market_planning_records` in `REVISIONS_UNDERWAY` or `PENDING_UPLOAD`.
   2. For distributor Global Distributors Ltd (St. Vincent):
      - System identifies that distributor has not submitted feedback.
-     - System reads `Distributor.AutoConfirmOnNoResponse = true`.
+     - System reads `Distributor.AutoConfirmOnNoResponse = 1`.
      - System sets `AgreedQty = RecommendedQty` across all active SKUs.
      - Status transitions to `CONFIRMED`.
      - Automated notification email dispatched to Distributor and Export Manager: *"Weekly orders auto-confirmed based on group replenishment run-rate due to deadline expiration."*
@@ -1084,7 +1121,7 @@ The AI layer is strictly bounded to semantic translation, unstructured document 
 - **Resilience**: Integrated with Polly for rate-limit retries (HTTP 429) and circuit-breaker patterns.
 
 ```csharp
-// Example: Strongly Typed Azure OpenAI Ingestion Service
+// Example: Strongly Typed Azure OpenAI Ingestion Service in .NET 10
 public class AzureOpenAiExtractorService : IExcelStructureExtractor
 {
     private readonly OpenAIClient _aiClient;
@@ -1164,7 +1201,7 @@ AIF SOAP / Staging DB)]
 
 ### 8.4 The Transactional Outbox Pattern
 To prevent distributed transaction failures, network timeouts, or ERP downtime from corrupting the planning workflow, the system uses the **Transactional Outbox Pattern**:
-1. When an order is confirmed, the domain event is serialized and written to the `erp_outbox_messages` table within the same MySQL database transaction that updates the order status.
+1. When an order is confirmed, the domain event is serialized and written to the `erp_outbox_messages` table within the same SQL Server database transaction that updates the order status.
 2. A dedicated background worker (`OutboxProcessorBackgroundService`) polls for pending messages.
 3. The worker executes with exponential backoff and jitter using Polly.
 4. Once acknowledged by the ERP, the message status is updated to `SUCCEEDED` and the returned ERP Order ID (e.g. `HS1335`) is recorded on the `confirmed_sales_orders` record.
@@ -1180,13 +1217,13 @@ A scheduled background worker (`ErpFulfillmentSyncWorker`) synchronizes order st
 
 ## 9. Suggested Project Structure
 
-The project structure adheres strictly to Clean Architecture / Domain-Driven Design principles, organized as an enterprise Visual Studio solution targeting **.NET 8 LTS**.
+The project structure adheres strictly to Clean Architecture / Domain-Driven Design principles, organized as an enterprise Visual Studio solution targeting **.NET 10**.
 
 ```
 Bermudez.ExportPlanning.sln
 |
 +---src/
-|   +---Bermudez.ExportPlanning.Domain/                     # Pure Business Entities & Rules (No external dependencies)
+|   +---Bermudez.ExportPlanning.Domain/                     # Pure Business Entities & Rules (net10.0, no external dependencies)
 |   |   +---Common/
 |   |   |   +---BaseEntity.cs
 |   |   |   +---BaseAggregateRoot.cs
@@ -1223,7 +1260,7 @@ Bermudez.ExportPlanning.sln
 |   |       +---DomainValidationException.cs
 |   |       +---CutoffViolationException.cs
 |   |
-|   +---Bermudez.ExportPlanning.Application/                 # Application Use Cases & Orchestration
+|   +---Bermudez.ExportPlanning.Application/                 # Application Use Cases & Orchestration (net10.0)
 |   |   +---Common/
 |   |   |   +---Interfaces/
 |   |   |   |   +---IApplicationDbContext.cs
@@ -1262,9 +1299,9 @@ Bermudez.ExportPlanning.sln
 |   |       +---OutboxProcessorJob.cs
 |   |       +---ErpStatusSyncJob.cs
 |   |
-|   +---Bermudez.ExportPlanning.Infrastructure/              # External Concerns (DB, ERP, AI, Storage)
+|   +---Bermudez.ExportPlanning.Infrastructure/              # External Concerns (SQL Server, ERP, AI, Storage) (net10.0)
 |   |   +---Persistence/
-|   |   |   +---ApplicationDbContext.cs
+|   |   |   +---ApplicationDbContext.cs                    # Microsoft.EntityFrameworkCore.SqlServer
 |   |   |   +---Configurations/                             # EF Core Entity Configurations
 |   |   |   |   +---OperatingCompanyConfiguration.cs
 |   |   |   |   +---MarketPlanningRecordConfiguration.cs
@@ -1284,7 +1321,7 @@ Bermudez.ExportPlanning.sln
 |   |   +---Excel/
 |   |       +---ClosedXmlWorkbookGenerator.cs
 |   |
-|   +---Bermudez.ExportPlanning.ContainerModule/             # Optional Separable Module (Class Library)
+|   +---Bermudez.ExportPlanning.ContainerModule/             # Optional Separable Module (Class Library) (net10.0)
 |   |   +---Contracts/
 |   |   |   +---IContainerOptimizationService.cs
 |   |   |   +---ContainerLoadPlanDto.cs
@@ -1294,7 +1331,7 @@ Bermudez.ExportPlanning.sln
 |   |   +---Services/
 |   |       +---ContainerOptimizationService.cs
 |   |
-|   +---Bermudez.ExportPlanning.Web/                         # ASP.NET Core MVC Application
+|   +---Bermudez.ExportPlanning.Web/                         # .NET Core MVC 10 Application
 |       +---Controllers/
 |       |   +---HomeController.cs
 |       |   +---PlanningCycleController.cs
@@ -1329,7 +1366,7 @@ Bermudez.ExportPlanning.sln
     |       +---UploadDistributorSheetCommandTests.cs
     +---Bermudez.ExportPlanning.IntegrationTests/
     |   +---Persistence/
-    |   |   +---MySqlDatabaseFixture.cs
+    |   |   +---SqlServerDatabaseFixture.cs
     |   +---Erp/
     |       +---Dynamics365MockAdapterTests.cs
     +---Bermudez.ExportPlanning.ArchitectureTests/
@@ -1403,7 +1440,7 @@ gantt
 ### Phase 1: Pilot & Proof of Concept (Weeks 1 - 8)
 - **Goal**: Validate calculation formulas and automate the St. Vincent market with Bermudez Biscuit Company (BBC) and Holiday Snacks Limited (HSL).
 - **Deliverables**:
-  - ASP.NET Core MVC application foundation with MySQL 8.0 schema.
+  - .NET Core MVC 10 application foundation with SQL Server / Azure SQL Database schema.
   - Distributor Excel ingestion pipeline with Azure Blob archival.
   - Deterministic 6-week rolling horizon replenishment calculator.
   - Interactive web planning sheet (HTMX-based) with 4-quantity tracking.
@@ -1439,22 +1476,26 @@ gantt
 - **Decision**: All inventory run-rates, days of cover, safety stock, and recommended quantities must be computed by a deterministic C# calculation engine. Azure OpenAI is restricted to semantic schema normalization, email extraction, and narrative explanations.
 - **Consequences**: Complete mathematical dependability, instant computation, zero hallucination risk, and full audit compliance.
 
-### ADR-002: MySQL 8.0 with Pomelo EF Core vs Azure SQL
-- **Status**: Approved (per User Technical Mandate)
-- **Context**: The client mandate specifies MySQL as the persistence layer.
-- **Decision**: Use MySQL 8.0+ running on Azure Database for MySQL (Flexible Server) using InnoDB, utf8mb4 encoding, and the `Pomelo.EntityFrameworkCore.MySql` provider.
-- **Consequences**: Adheres strictly to the technology stack requirement while providing ACID transactions, JSON column indexing, and sub-millisecond relational queries.
+### ADR-002: Microsoft SQL Server 2022 / Azure SQL Database with EF Core vs Other Database Engines
+- **Status**: Approved (per Updated Technical Mandate)
+- **Context**: The client mandate requires Microsoft SQL Server / Azure SQL Database as the enterprise relational data store.
+- **Decision**: Use Microsoft SQL Server 2022 / Azure SQL Database paired with `Microsoft.EntityFrameworkCore.SqlServer` in .NET 10.
+- **Consequences**:
+  - Seamless enterprise alignment with Microsoft ecosystem (Microsoft Entra ID Managed Identities, Azure Blob Storage, Dynamics 365).
+  - Support for native temporal tables for historical change audits.
+  - High-performance JSON storage and indexing (`ISJSON`, `JSON_VALUE`, `JSON_QUERY`) for ERP payload storage and change logs.
+  - Full transactional ACID guarantees supporting the Transactional Outbox pattern.
 
-### ADR-003: ASP.NET Core MVC with Razor + HTMX vs Single Page Application (React/Angular)
+### ADR-003: .NET Core MVC (Version 10) with Razor + HTMX vs Single Page Application (React/Angular)
 - **Status**: Approved
 - **Context**: Export coordinators require an Excel-like, highly responsive data grid. Building a heavyweight React/Angular SPA introduces substantial build overhead, state synchronization friction, and dual-model maintenance.
-- **Decision**: Build the presentation tier using ASP.NET Core MVC with Razor Views, augmented by **HTMX** for reactive partial rendering and **Alpine.js** for lightweight client state.
+- **Decision**: Build the presentation tier using .NET Core MVC (version 10) with Razor Views, augmented by **HTMX** for reactive partial rendering and **Alpine.js** for lightweight client state.
 - **Consequences**: Drastically lower frontend complexity, zero Node.js build pipelines, native C# model validation reuse, and fast spreadsheet-like inline editing with real-time server validation.
 
 ### ADR-004: Transactional Outbox Pattern for Multi-ERP Order Creation
 - **Status**: Approved
 - **Context**: Creating sales orders directly in Dynamics 365 or AX 2012 within an HTTP web request introduces latency, vulnerability to network drops, and distributed transaction failures.
-- **Decision**: Implement the Transactional Outbox Pattern. Confirmed orders are saved to MySQL and an integration event is written to `erp_outbox_messages` in a single ACID transaction. A dedicated background worker asynchronously dispatches payloads to the respective ERP with Polly retries.
+- **Decision**: Implement the Transactional Outbox Pattern. Confirmed orders are saved to SQL Server and an integration event is written to `erp_outbox_messages` in a single ACID transaction. A dedicated background worker asynchronously dispatches payloads to the respective ERP with Polly retries.
 - **Consequences**: Guarantees at-least-once delivery, insulates web users from ERP latency, and provides a centralized audit log of all ERP transmissions.
 
 ### ADR-005: Four-Quantity Immutability and Granular Change Classification
@@ -1479,8 +1520,8 @@ gantt
 
 ### Conclusion & Next Steps for Engineering
 This architectural blueprint provides a comprehensive, production-ready design tailored to Bermudez Group's operational realities. Development teams can immediately commence:
-1. Provisioning the Azure Database for MySQL Flexible Server and executing the schema DDL in Section 4.
-2. Initializing the ASP.NET Core solution following the Clean Architecture project structure in Section 9.
+1. Provisioning Azure SQL Database / SQL Server 2022 and executing the schema DDL in Section 4.
+2. Initializing the .NET 10 solution following the Clean Architecture project structure in Section 9.
 3. Implementing the core Domain Entities and the Deterministic Replenishment Engine verified against the St. Vincent pilot data.
 
 
